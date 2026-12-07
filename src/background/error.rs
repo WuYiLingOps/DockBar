@@ -211,7 +211,11 @@ impl<T, E: Into<AppError>> ResultLogExt for core::result::Result<T, E> {
     #[track_caller]
     fn log_error(self) {
         if let Err(err) = self {
-            log::error!("{:?}", err.into());
+            // The caller location keeps thousands of undifferentiated errors
+            // (e.g. `无效的窗口句柄` flooding `dockbar::error`) attributable to
+            // the exact call site that produced them.
+            let location = std::panic::Location::caller();
+            log::error!(target: "dockbar::error", "[{}] {:?}", location, err.into());
         }
     }
 }

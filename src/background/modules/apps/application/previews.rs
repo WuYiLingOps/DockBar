@@ -34,15 +34,38 @@ static CAPTURE_TX: LazyLock<crossbeam_channel::Sender<isize>> = LazyLock::new(||
                     continue;
                 }
 
-                let window = Window::from(addr);
-                if window.is_manageable_from_unelevated() {
-                    WINDOWS_PREVIEWS.do_capture(&window).log_error();
+                // catch_unwind keeps the queue thread alive when a single capture
+                // panics (e.g. a torn window rect racing the capture buffer):
+                // a dead thread here disconnected the channel and permanently
+                // killed every future preview capture (seen in the 10-31 logs).
+                let result = std::panic::catch_unwind(|| {
+                    let window = Window::from(addr);
+                    if window.is_manageable_from_unelevated() {
+                        WINDOWS_PREVIEWS.do_capture(&window).log_error();
+                    }
+                });
+                if let Err(panic) = result {
+                    log::error!(
+                        "Preview capture for window ({addr:x}) panicked: {}",
+                        panic_message(&panic)
+                    );
                 }
             }
         })
         .log_error();
     tx
 });
+
+/// Extracts a printable message from a panic payload without assuming its type.
+fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(msg) = panic.downcast_ref::<&str>() {
+        (*msg).to_string()
+    } else if let Some(msg) = panic.downcast_ref::<String>() {
+        msg.clone()
+    } else {
+        "unknown panic payload".to_string()
+    }
+}
 
 struct UserAppWindowPreviewWrap {
     preview: Option<UserAppWindowPreview>,
@@ -159,6 +182,11 @@ impl WinPreviewManager {
             .ok_or("Failed to create image")?;
 
         let shadow = WindowsApi::shadow_rect(window.hwnd())?;
+        // `crop_imm` clamps the region to the buffer itself, but keep the
+        // arithmetic saturating: a window racing across monitors between the
+        // GetWindowRect behind `shadow_rect` and the capture can produce a
+        // shadow bigger than the buffer, which used to subtract-with-overflow
+        // and panic (v1.0.1).
         let crop_x = shadow.left.unsigned_abs();
         let crop_y = shadow.top.unsigned_abs();
         let crop_w = buf

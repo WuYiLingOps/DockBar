@@ -29,15 +29,25 @@ Widget.self.webview.listen(onAppMenuClick, ({ payload }) => {
   } else if (key === "run") {
     launchItem(item, false);
   } else if (key === "open_location") {
-    invoke(DockBarCommand.SelectFileOnExplorer, { path: item.path });
+    invoke(DockBarCommand.SelectFileOnExplorer, { path: item.path }).catch((err) =>
+      console.error("Failed to reveal item in explorer:", err)
+    );
   } else if (key === "run_as") {
     launchItem(item, true);
   } else if (key === "copy_hwnd") {
     navigator.clipboard.writeText(JSON.stringify(windows.map((w) => w.hwnd.toString(16))));
   } else if (key === "close") {
-    windows.forEach((w) => invoke(DockBarCommand.WegCloseApp, { hwnd: w.hwnd }));
+    windows.forEach((w) =>
+      invoke(DockBarCommand.WegCloseApp, { hwnd: w.hwnd }).catch((err) =>
+        console.error("Failed to close app window:", w.hwnd.toString(16), err)
+      )
+    );
   } else if (key === "kill") {
-    windows.forEach((w) => invoke(DockBarCommand.WegKillApp, { hwnd: w.hwnd }));
+    windows.forEach((w) =>
+      invoke(DockBarCommand.WegKillApp, { hwnd: w.hwnd }).catch((err) =>
+        console.error("Failed to kill app:", w.hwnd.toString(16), err)
+      )
+    );
   } else if (key === "edit_app_icon") {
     const entry = iconPackManager.value.getIconEntry({ path: item.path, umid: item.umid });
     invoke(DockBarCommand.TriggerWidget, {
@@ -45,7 +55,7 @@ Widget.self.webview.listen(onAppMenuClick, ({ payload }) => {
         id: "@dockbar/icon-editor" as WidgetId,
         customArgs: { entry },
       },
-    });
+    }).catch((err) => console.error("Failed to open icon editor:", err));
   }
 });
 

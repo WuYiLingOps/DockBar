@@ -1,23 +1,91 @@
 # Changelog
 
+## [1.0.4-dev]
+
+## [1.0.4-dev]
+
+## [1.0.4-dev]
+
+## [1.0.4-dev]
+
+## [1.0.4-dev]
+
+## [1.0.4-dev]
+
+## [1.0.4-dev]
+
+## [1.0.4-dev]
+
+### 修复
+
+- 修复初始化失败后应用变成「僵尸进程」的问题：setup 流程失败（典型为 WebView2 最优状态检测超时）后虽然调用了
+  `exit(1)`，但退出请求被后台常驻逻辑的 `prevent_exit` 无条件拦截，进程继续存活且全部功能不可用，用户只能靠
+  托盘退出或任务管理器清理（曾出现进程挂死一天未恢复）。现新增 `SETUP_FAILED` 标志：setup 失败时置位并放行
+  退出请求，进程以退出码 1 干净结束；退出前弹出错误对话框说明失败原因，让失败可感知。同时 WebView2 检测
+  前置条件大幅加固：单次探测超时从 3 秒放宽到 8 秒（窗口创建在系统繁忙/调试构建下可达数秒），失败自动重试 最多 3
+  次（间隔 1 秒）；并修复了检测的隐藏误报——探测线程内构建失败时结果通道被丢弃，旧实现把「通道关闭」
+  当成检测通过，现在成功、失败、panic 三种结果显式上报，失败绝不会再被当作健康确认
+- 修复 WebView2 探测重试与残留窗口的竞态：某次探测卡死或 panic 后其窗口标签仍注册在窗口管理器中，下一次 重试构建必然撞
+  `WebviewLabelAlreadyExists` 导致全部重试失败；现在每次重试前先销毁残留探测窗口并等待管理器 注销后再重建
+- 修复应用窗口预览捕获线程 panic 后队列永久失效的问题：单次窗口截图 panic（如窗口跨显示器移动瞬间阴影
+  区域与捕获缓冲不一致）会杀死专用捕获线程，之后所有预览捕获报
+  `Failed to enqueue capture: sending on a disconnected channel`，预览功能整体失效直到重启。现用 `catch_unwind`
+  隔离单次捕获：panic 只丢弃该帧并记录日志（含 panic 消息），线程存活、队列继续工作
+- 修复部件窗口重建时偶发 `WebviewLabelAlreadyExists` 导致 dock 等部件消失的问题：存活探测判定窗口死亡后
+  销毁并重建，但销毁是异步派发到事件循环的，重建立即用同名标签构建窗口会撞已注册的旧标签。现在创建部件
+  窗口前若发现同名残留窗口先销毁并给予短暂宽限期（约 120ms，不长时间阻塞部署锁），残余冲突由部件创建重试 （1s→16s
+  指数退避）兜底恢复
+- 修复 dock 注册/注销 Shell 任务栏时高频报 `无效的窗口句柄`（0x80070578）的问题：窗口在存活重建/环境恢复
+  期间被销毁后，前端仍在用旧窗口的 IPC 通道调注册命令，后端拿着失效句柄调 `SHAppBarMessage` 必然失败 （历史日志累计 2830
+  条）。现在 `register_app_bar` / `unregister_app_bar`、`set_self_position`、 `set_self_z_order` 及右键菜单/对话框的
+  owner 句柄均先经 `IsWindow` 校验：句柄已死时右键菜单/对话框降级为 无主弹窗（功能不受影响），窗口操作记 warn
+  跳过，不再刷 ERROR 日志
+- 修复错误日志无法定位来源的问题：`log_error` 现在带 `#[track_caller]` 调用位置输出（如
+  `[previews.rs:127] ...`），此前数千条错误全部无差别汇聚在 `dockbar::error` 模块名下
+- 修复 CLI/托盘在应用未初始化完成时收到误导性错误的问题：setup 完成前（或失败后）触发部件，此前报
+  `Widget deployment not found: @dockbar/settings`，用户无从判断真实原因；现明确报「应用仍在初始化，请稍后
+  重试」或「应用初始化失败，请重启」。内部弹窗路径（损坏设置文件提示，恰好在 setup 读取设置文件时触发）经
+  内部通道豁免该守卫，避免提示弹窗被自己拦截
+- 修复前端未处理的 Promise 拒绝刷屏的问题：部件未就绪时的竞态拒绝（如 `Widget not found`）每秒可产生数十
+  条相同错误；现全局兜底对相同消息做 10 秒冷却去重（每种消息冷却期内最多报 1 条，Map 有 256 条上限防无限 增长），同步
+  `error` 事件同样降噪。dock 的全部 fire-and-forget IPC 调用（打开设置/应用选择器/预览/图标
+  编辑器/任务管理器、固定条目、关闭/杀进程、资源管理器定位）补齐 `.catch`，失败带上下文记录，不再静默
+- 修复对话框部件编译期类型错误：`dialog/app.tsx` 从根依赖 `@tauri-apps/api/window` 引入 `LogicalSize`，与 `@dockbar/lib`
+  构建产物内置的另一份 `@tauri-apps/api`（2.13.0）类型不兼容（2.12.1 的 `LogicalSize` 缺少 `round()`），导致
+  `tsc --noEmit` / `svelte-check` 在该文件报错。现改从 `@dockbar/lib/tauri` 统一 re-export
+  引入（与设置、图标编辑器等既有用法一致），前端全量类型检查恢复通过
+
 ## [1.0.3]
 
 ### 重构
 
-- 移除内置快捷键（全局热键）功能的全部残留逻辑。该功能的核心依赖（负责捕获按键并注册系统热键的特权服务）此前已被移除，剩余代码仅做解析与存储、从不注册任何热键，设置页中的快捷键绑定（如 `Win+1`~`Win+0` 启动/聚焦停靠栏应用）实际不生效，本次将其彻底清理：
-  - 后端：删除 `cli/shortcuts.rs`（暂停状态与解析结果存储）、快捷键注册弹窗与冲突弹窗（`shortcut_registering` / `shortcut_conflicts`）、`request_to_user_input_shortcut` 命令、`StateGetSystemShortcuts` 命令、`ShortcutsPaused` 事件、设置变更/部件刷新时的快捷键解析链路，以及 `ToggleShortcutsPause`、`InternalSetShortcut`、`SvcAction::SetShortcuts` 等 IPC 命令
-  - 核心库：删除 `DockBarShortcutsSettings`、`SystemShortcutDeclaration`、`ResolvedShortcut`、`WidgetShortcutDeclaration` 等类型与 `resolve_shortcuts` 解析逻辑，`Settings` 不再包含 `shortcuts`、`unlock_shortcuts` 字段，部件元数据不再支持 `shortcuts` 声明，设置不再读写 `*_shortcuts.json` 旁路文件（旧文件成为无害孤儿，可手动删除）
-  - 前端：删除设置页"快捷键"标签页（含启用开关、重置按钮与全部条目编辑 UI）、导航入口、开发者选项中的"解锁只读快捷键"开关
-  - 静态资源：删除 dock / settings 部件元数据中的 `shortcuts` 声明及对应多语言标签文件；`dockbar-cli dock foreground-or-run-app N` 命令保留，仍可通过脚本直接调用
+- 移除内置快捷键（全局热键）功能的全部残留逻辑。该功能的核心依赖（负责捕获按键并注册系统热键的特权服务）此前已被移除，剩余代码仅做解析与存储、从不注册任何热键，设置页中的快捷键绑定（如
+  `Win+1`~`Win+0` 启动/聚焦停靠栏应用）实际不生效，本次将其彻底清理：
+  - 后端：删除 `cli/shortcuts.rs`（暂停状态与解析结果存储）、快捷键注册弹窗与冲突弹窗（`shortcut_registering` /
+    `shortcut_conflicts`）、`request_to_user_input_shortcut` 命令、`StateGetSystemShortcuts` 命令、`ShortcutsPaused`
+    事件、设置变更/部件刷新时的快捷键解析链路，以及
+    `ToggleShortcutsPause`、`InternalSetShortcut`、`SvcAction::SetShortcuts` 等 IPC 命令
+  - 核心库：删除
+    `DockBarShortcutsSettings`、`SystemShortcutDeclaration`、`ResolvedShortcut`、`WidgetShortcutDeclaration` 等类型与
+    `resolve_shortcuts` 解析逻辑，`Settings` 不再包含 `shortcuts`、`unlock_shortcuts` 字段，部件元数据不再支持
+    `shortcuts` 声明，设置不再读写 `*_shortcuts.json` 旁路文件（旧文件成为无害孤儿，可手动删除）
+  - 前端：删除设置页"快捷键"标签页（含启用开关、重置按钮与全部条目编辑
+    UI）、导航入口、开发者选项中的"解锁只读快捷键"开关
+  - 静态资源：删除 dock / settings 部件元数据中的 `shortcuts`
+    声明及对应多语言标签文件；`dockbar-cli dock foreground-or-run-app N` 命令保留，仍可通过脚本直接调用
   - 同名陷阱说明：开始菜单 `.lnk` 文件快捷方式（shortcuts）的扫描、解析与启动逻辑与本功能无关，全部保留
 
 ### 变更
 
-- 应用语言精简为英文、简体中文、繁体中文三种：删除其余 70 种语言的翻译文件，语言列表（`SUPPORTED_LANGUAGES` / `SupportedLanguages`）与翻译脚本同步收窄；语言选择器、回退逻辑（非中英文环境自动回退英文）保持不变
+- 应用语言精简为英文、简体中文、繁体中文三种：删除其余 70 种语言的翻译文件，语言列表（`SUPPORTED_LANGUAGES` /
+  `SupportedLanguages`）与翻译脚本同步收窄；语言选择器、回退逻辑（非中英文环境自动回退英文）保持不变
 
 ### 修复
 
-- 修复语言精简后旧配置兼容问题：`language` 仍为已移除语言值（如 `ja`、`zh-HK`）的老用户配置，现会在设置加载与写回时自动归一（`zh*` → 简体中文，其余 → 英文），避免部件按已删除的语言文件加载；同时 svelte 部件共享的 i18n 加载器对语言文件缺失/非法内容增加兜底，记录日志并回退英文，不再中断部件初始化
+- 修复语言精简后旧配置兼容问题：`language` 仍为已移除语言值（如
+  `ja`、`zh-HK`）的老用户配置，现会在设置加载与写回时自动归一（`zh*` → 简体中文，其余 →
+  英文），避免部件按已删除的语言文件加载；同时 svelte 部件共享的 i18n
+  加载器对语言文件缺失/非法内容增加兜底，记录日志并回退英文，不再中断部件初始化
 
 ## [1.0.2] - 2026-11-01
 

@@ -23,12 +23,14 @@ async function handleBarMenuClick({ key, value }: ContextMenuCallbackPayload) {
       };
       break;
     case "task_manager":
-      invoke(DockBarCommand.OpenFile, { path: "Taskmgr.exe" });
+      invoke(DockBarCommand.OpenFile, { path: "Taskmgr.exe" }).catch((err) =>
+        console.error("Failed to open task manager:", err)
+      );
       break;
     case "settings":
       invoke(DockBarCommand.TriggerWidget, {
         payload: { id: "@dockbar/settings" as WidgetId },
-      });
+      }).catch((err) => console.error("Failed to open settings:", err));
       break;
     case "add-item": {
       const files = await dialog.open({
@@ -38,9 +40,14 @@ async function handleBarMenuClick({ key, value }: ContextMenuCallbackPayload) {
           { name: "lnk", extensions: ["lnk"] },
           { name: "*", extensions: ["*"] },
         ],
+      }).catch((err) => {
+        console.error("Failed to open file dialog:", err);
+        return null;
       });
       for (const path of files || []) {
-        await invoke(DockBarCommand.WegPinItem, { path });
+        await invoke(DockBarCommand.WegPinItem, { path }).catch((err) =>
+          console.error("Failed to pin item:", path, err)
+        );
       }
       break;
     }
@@ -63,7 +70,7 @@ async function handleBarMenuClick({ key, value }: ContextMenuCallbackPayload) {
           alignX: popupAlignX,
           alignY: popupAlignY,
         },
-      });
+      }).catch((err) => console.error("Failed to open app picker:", err));
       break;
     }
   }

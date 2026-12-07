@@ -36,7 +36,10 @@ macro_rules! measure {
     }};
 }
 
-use std::sync::{OnceLock, atomic::AtomicBool};
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use app::DockBarApp;
 use cli::{SelfPipe, handle_console_client};
@@ -56,6 +59,23 @@ static TOKIO_RUNTIME_HANDLE: OnceLock<tokio::runtime::Handle> = OnceLock::new();
 
 static SILENT: AtomicBool = AtomicBool::new(false);
 static VERBOSE: AtomicBool = AtomicBool::new(false);
+
+/// Set once when setup fails so `app_callback` lets the `handle.exit(1)`
+/// request through: without it `prevent_exit` swallows the exit and leaves a
+/// process that is alive but never finished initializing (a zombie).
+static SETUP_FAILED: AtomicBool = AtomicBool::new(false);
+/// Set once `setup` reaches its end. IPC commands arriving before this (CLI,
+/// tray) used to fail with misleading errors like `Widget deployment not
+/// found` instead of "the app is not initialized yet".
+static SETUP_COMPLETED: AtomicBool = AtomicBool::new(false);
+
+pub fn is_setup_failed() -> bool {
+    SETUP_FAILED.load(Ordering::Acquire)
+}
+
+pub fn is_setup_completed() -> bool {
+    SETUP_COMPLETED.load(Ordering::Acquire)
+}
 
 pub fn is_local_dev() -> bool {
     cfg!(dev)
@@ -113,6 +133,14 @@ async fn main() -> std::process::ExitCode {
                 let handle = get_app_handle();
                 if let Err(err) = crate::measure!("Setup", setup(handle).await) {
                     log::error!("Error while setting up: {err:?}");
+                    SETUP_FAILED.store(true, Ordering::Release);
+                    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+                    let _ = handle
+                        .dialog()
+                        .message(format!("{err:?}"))
+                        .title("DockBar")
+                        .kind(MessageDialogKind::Error)
+                        .blocking_show();
                     handle.exit(1);
                 }
             });
@@ -165,6 +193,8 @@ async fn setup(_app_handle: &tauri::AppHandle<tauri::Wry>) -> Result<()> {
         log::error!("Failed to create tray icon: {err:?}");
     }
 
+    SETUP_COMPLETED.store(true, Ordering::Release);
+
     Ok(())
 }
 
@@ -191,7 +221,10 @@ fn app_callback(_: &tauri::AppHandle<tauri::Wry>, event: tauri::RunEvent) {
             // prevent close background on webview windows closing. Exits requested
             // from the tray set the force-exit flag first, and restarts bypass
             // `prevent_exit` internally (see `ExitRequestApi::prevent_exit`).
-            if !tray::is_force_exit() {
+            // A failed setup must also be allowed through, otherwise the exit(1)
+            // issued by the setup task is swallowed and the process stays alive
+            // without ever having finished initializing.
+            if !tray::is_force_exit() && !is_setup_failed() {
                 api.prevent_exit();
             }
             let _ = code;

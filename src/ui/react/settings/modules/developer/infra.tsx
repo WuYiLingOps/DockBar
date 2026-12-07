@@ -1,12 +1,7 @@
 import { Switch, Tabs } from "antd";
 import { useTranslation } from "react-i18next";
 
-import {
-  getDevTools,
-  getUnstableOptimizations,
-  setDevTools,
-  setUnstableOptimizations,
-} from "./application.ts";
+import { getDevTools, getUnstableOptimizations, setDevTools, setUnstableOptimizations } from "./application.ts";
 
 import { SettingsGroup, SettingsOption } from "../../components/SettingsBox/index.tsx";
 import { ColorPalette } from "./ColorPalette.tsx";

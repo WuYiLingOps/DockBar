@@ -43,14 +43,54 @@ static PENDING_TRIGGERS: LazyLock<
     SyncHashMap<WidgetWebviewLabel, (WidgetTriggerPayload, Instant)>,
 > = LazyLock::new(SyncHashMap::new);
 
+/// Whether `hwnd` still refers to a live window. Shell bar (appbar) calls with
+/// a destroyed handle fail with `0x80070578` (invalid window handle).
+fn is_valid_window(hwnd: HWND) -> bool {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(hwnd)) }.as_bool()
+}
+
+/// The invoking webview's hwnd, or `None` when the window is already gone
+/// (either `hwnd()` errors or the handle fails `IsWindow`). Used for owner
+/// hwnds so a dead owner degrades to "no owner" instead of failing the popup.
+fn self_hwnd_if_valid(webview: &tauri::WebviewWindow) -> Option<isize> {
+    let hwnd = webview.hwnd().ok()?.0;
+    if is_valid_window(HWND(hwnd)) {
+        Some(hwnd as isize)
+    } else {
+        None
+    }
+}
+
 /// How long a queued trigger stays valid. It covers the time a lazy webview needs
 /// to boot and report ready; older payloads are dropped instead of firing late.
 const PENDING_TRIGGER_TTL: Duration = Duration::from_secs(30);
 
-fn trigger_widget_inner(
+fn trigger_widget_inner(payload: WidgetTriggerPayload, owner_hwnd: Option<isize>) -> Result<()> {
+    trigger_widget_inner_ex(payload, owner_hwnd, false)
+}
+
+/// `internal: true` skips the setup guard: the corrupted-settings dialog can
+/// fire from `read_settings` while setup is still in progress and must not be
+/// turned away with "DockBar is still initializing". User-facing CLI/tray
+/// requests keep the guard so they get an honest error instead of a misleading
+/// "Widget deployment not found".
+fn trigger_widget_inner_ex(
     mut payload: WidgetTriggerPayload,
     owner_hwnd: Option<isize>,
+    internal: bool,
 ) -> Result<()> {
+    // Deployments only exist once setup finished; reporting them as "not found"
+    // while the app is still booting (or died booting) sends users chasing the
+    // wrong problem. Fail with the actual state instead.
+    if !internal && !crate::is_setup_completed() {
+        return Err(if crate::is_setup_failed() {
+            "DockBar failed to initialize; restart the application".to_string()
+        } else {
+            "DockBar is still initializing; try again in a moment".to_string()
+        }
+        .into());
+    }
+
     let state = FULL_STATE.load();
     if !state.is_widget_enabled(&payload.id) {
         return Err("Can't trigger a disabled widget".into());
@@ -127,7 +167,9 @@ pub fn trigger_dialog_backend(dialog: Dialog) -> Result<()> {
 
     payload.add_custom_arg("dialog", serde_json::to_value(&dialog)?);
 
-    trigger_widget_inner(payload, None)
+    // Internal dialog: skips the setup guard, because the corrupted-settings
+    // dialog fires from `read_settings` while setup is still in progress.
+    trigger_widget_inner_ex(payload, None, true)
 }
 
 pub fn show_settings() -> Result<()> {
@@ -224,7 +266,10 @@ impl crate::tauri_handlers::Handlers {
         forward_to: Option<String>,
     ) -> Result<()> {
         let owner = WidgetWebviewLabel::try_from_raw(webview.label())?;
-        let owner_hwnd = webview.hwnd()?.0 as isize;
+        // A destroyed owner (window rebuilt between the click and this handler)
+        // must not become the owner hwnd of the new popup: Win32 would refuse
+        // to create it with `0x80070578`. Popping up unowned is harmless.
+        let owner_hwnd = self_hwnd_if_valid(&webview);
 
         let mut payload = WidgetTriggerPayload::new("@dockbar/context-menu".into());
         payload.instance_id = Some(menu.identifier);
@@ -237,13 +282,13 @@ impl crate::tauri_handlers::Handlers {
             "forwardTo",
             serde_json::to_value(forward_to.unwrap_or(owner.raw))?,
         );
-        trigger_widget_inner(payload, Some(owner_hwnd))
+        trigger_widget_inner(payload, owner_hwnd)
     }
 
     /// Trigger a dialog from within a widget (the owner webview is used for event routing).
     pub fn trigger_dialog(webview: tauri::WebviewWindow, dialog: Dialog) -> Result<()> {
         let owner = WidgetWebviewLabel::try_from_raw(webview.label())?;
-        let owner_hwnd = webview.hwnd()?.0 as isize;
+        let owner_hwnd = self_hwnd_if_valid(&webview);
 
         let mut payload = WidgetTriggerPayload::new("@dockbar/dialog".into());
         payload.instance_id = Some(dialog.identifier);
@@ -251,7 +296,7 @@ impl crate::tauri_handlers::Handlers {
         payload.add_custom_arg("dialog", serde_json::to_value(&dialog)?);
         payload.add_custom_arg("owner", serde_json::to_value(&owner.raw)?);
 
-        trigger_widget_inner(payload, Some(owner_hwnd))
+        trigger_widget_inner(payload, owner_hwnd)
     }
 
     pub fn get_self_window_handle(webview: tauri::WebviewWindow) -> Result<isize> {
@@ -267,6 +312,13 @@ impl crate::tauri_handlers::Handlers {
         use windows::Win32::UI::WindowsAndMessaging::SWP_ASYNCWINDOWPOS;
 
         let hwnd = HWND(webview.hwnd()?.0);
+        if !is_valid_window(hwnd) {
+            // The webview was destroyed while this invoke was in flight
+            // (liveness rebuild, env recovery); moving a dead handle just
+            // spams `0x80070578 无效的窗口句柄` into the logs.
+            log::warn!("Skipping set_self_position: window handle is gone.");
+            return Ok(());
+        }
         let rect = RECT {
             left: rect.left,
             top: rect.top,
@@ -294,6 +346,10 @@ impl crate::tauri_handlers::Handlers {
             HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
         };
         let hwnd = HWND(webview.hwnd()?.0);
+        if !is_valid_window(hwnd) {
+            log::warn!("Skipping set_self_z_order: window handle is gone.");
+            return Ok(());
+        }
 
         WindowsApi::set_z_order(
             hwnd,
@@ -364,6 +420,13 @@ impl crate::tauri_handlers::Handlers {
         log::info!(target: &label.decoded, "Registering as Shell Bar");
 
         let hwnd = HWND(webview.hwnd()?.0);
+        if !is_valid_window(hwnd) {
+            // The webview was destroyed (liveness rebuild, env recovery) while
+            // this invoke was in flight; registering with a dead handle is what
+            // spammed `0x80070578 无效的窗口句柄` in the logs. Nothing to do.
+            log::warn!(target: &label.decoded, "Skipping shell bar registration: window handle is gone.");
+            return Ok(());
+        }
         let rect = RECT {
             left: rect.left,
             top: rect.top,
@@ -382,6 +445,10 @@ impl crate::tauri_handlers::Handlers {
         log::info!(target: &label.decoded, "Unregistering as Shell Bar");
 
         let hwnd = HWND(webview.hwnd()?.0);
+        if !is_valid_window(hwnd) {
+            log::warn!(target: &label.decoded, "Skipping shell bar unregistration: window handle is gone.");
+            return Ok(());
+        }
         let mut app_bar = AppBarData::from_handle(hwnd);
         app_bar.unregister_bar()?;
         Ok(())

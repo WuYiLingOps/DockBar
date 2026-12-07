@@ -1,7 +1,7 @@
 import { signal } from "@preact/signals";
 import { Widget } from "@dockbar/lib";
 import type { Dialog, DialogContent as IDialogContent } from "@dockbar/lib/types";
-import { LogicalSize } from "@tauri-apps/api/window";
+import { LogicalSize } from "@dockbar/lib/tauri";
 import { Icon } from "libs/ui/react/components/Icon";
 import { useEffect } from "preact/hooks";
 

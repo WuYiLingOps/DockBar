@@ -50,7 +50,15 @@ forwardConsole("warn", logger.warn);
 forwardConsole("error", logger.error);
 
 globalThis.addEventListener("unhandledrejection", (event) => {
-  console.error("Unhandled Rejection", event.reason);
+  const reason = event.reason;
+  const message = typeof reason === "string" ? reason : String(reason?.message ?? reason);
+
+  if (isDuplicateFlood(message)) {
+    event.preventDefault();
+    return;
+  }
+
+  console.error("Unhandled Rejection", reason);
 });
 
 globalThis.addEventListener(
@@ -58,8 +66,34 @@ globalThis.addEventListener(
   (event) => {
     // could be undefined on fetch errors
     if (event.error || event.message) {
+      const message = String(event.error?.message ?? event.message);
+      if (isDuplicateFlood(message)) {
+        event.preventDefault();
+        return;
+      }
       console.error("Uncaught Error:", event.error || event.message);
     }
   },
   true,
 );
+
+/// Rejections/errors that repeat many times a second (widget not deployed yet,
+/// IPC hiccup during a rebuild) only flood the log; report each distinct
+/// message at most once per cooldown instead of on every occurrence.
+const FLOOD_COOLDOWN_MS = 10_000;
+const FLOOD_MAP_LIMIT = 256;
+
+function isDuplicateFlood(message: string): boolean {
+  const lastSeen = ((globalThis as any).__dockbarFloodLog ??= new Map<string, number>());
+  const now = Date.now();
+  if (now - (lastSeen.get(message) ?? 0) < FLOOD_COOLDOWN_MS) {
+    return true;
+  }
+  // Bound the map so pathological (e.g. ever-changing) messages can't grow it
+  // forever; on overflow start over — the next occurrence gets logged anyway.
+  if (lastSeen.size >= FLOOD_MAP_LIMIT) {
+    lastSeen.clear();
+  }
+  lastSeen.set(message, now);
+  return false;
+}

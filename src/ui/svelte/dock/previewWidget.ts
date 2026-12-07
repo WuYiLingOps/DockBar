@@ -53,5 +53,5 @@ export function triggerPreviewWidget(itemEl: HTMLElement, windows: UserAppWindow
         position: dockSide,
       },
     },
-  });
+  }).catch((err) => console.error("Failed to open dock preview:", err));
 }

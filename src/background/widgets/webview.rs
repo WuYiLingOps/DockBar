@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use dockbar_core::{
@@ -20,12 +21,51 @@ use crate::{
 
 pub struct WidgetWebview(pub tauri::WebviewWindow);
 
+/// Small pause after destroying a stale window before rebuilding: `destroy`
+/// dispatches to the event-loop thread and the manager entry disappears
+/// asynchronously, usually within milliseconds. Kept short because this runs
+/// while the deployment's pods lock is held; a leftover that needs longer to
+/// die makes `build` fail with `WebviewLabelAlreadyExists`, which the
+/// pod's creation-retry backoff picks up and retries out of the lock.
+const LABEL_FREE_GRACE: Duration = Duration::from_millis(120);
+const LABEL_FREE_POLL: Duration = Duration::from_millis(20);
+
 impl WidgetWebview {
+    /// Destroys a stale window still registered under `label` and gives the
+    /// manager a short grace period to unregister it. Without this, a rebuild
+    /// racing the previous window's asynchronous destruction fails with
+    /// `WebviewLabelAlreadyExists` and the widget is left without a window
+    /// (seen when the liveness monitor recreated a wedged dock).
+    ///
+    /// Waits only for the common case (bounded by `LABEL_FREE_GRACE`), never a
+    /// full deadline: the caller may hold the pods lock while this runs, and
+    /// locking it for seconds stalls every trigger/liveness handler on the
+    /// deployment (the lock timeout logs contention and keeps waiting).
+    fn ensure_label_free(label: &str) {
+        let handle = get_app_handle();
+        if let Some(stale) = handle.get_webview_window(label) {
+            log::warn!("Destroying stale window for label {label} before rebuilding.");
+            let _ = stale.destroy();
+            let deadline = Instant::now() + LABEL_FREE_GRACE;
+            while Instant::now() < deadline {
+                if handle.get_webview_window(label).is_none() {
+                    return;
+                }
+                std::thread::sleep(LABEL_FREE_POLL);
+            }
+            log::warn!(
+                "Stale window for label {label} still closing; the rebuild may fail once and be retried."
+            );
+        }
+    }
+
     pub fn create(
         widget: &Widget,
         label: &WidgetWebviewLabel,
         owner_hwnd: Option<isize>,
     ) -> Result<Self> {
+        Self::ensure_label_free(&label.raw);
+
         let state = FULL_STATE.load();
         let title = widget.metadata.display_name.get(state.locale());
 
