@@ -103,30 +103,41 @@ impl WidgetDeployment {
             }
             WidgetInstanceMode::ReplicaByMonitor => {
                 let configs = FULL_STATE.load();
-                let connected_ids = MonitorManager::instance().get_cached_ids();
+                // Full snapshots (not just ids) are needed to resolve the dock's
+                // "default monitor" (primary fallback) on every reconcile.
+                let connected = MonitorManager::instance().get_cached_data();
 
-                // Remove disabled or disconnected instances
+                // Remove disabled, disconnected or no-longer-default instances
                 self.pods.retain(|(label, _)| {
                     let monitor_id = label.monitor_id.as_ref().expect("Missing monitor id");
-                    connected_ids.contains(monitor_id)
-                        && configs.is_widget_enable_on_monitor(&self.definition.id, monitor_id)
+                    connected.iter().any(|m| &m.id == monitor_id)
+                        && configs.is_widget_instance_allowed(
+                            &self.definition.id,
+                            monitor_id,
+                            &connected,
+                        )
                 });
 
                 // Add new/enabled instances
-                for monitor_id in connected_ids {
+                for monitor in &connected {
+                    let monitor_id = &monitor.id;
                     if self
                         .pods
-                        .any(|(label, _)| label.monitor_id.as_ref() == Some(&monitor_id))
+                        .any(|(label, _)| label.monitor_id.as_ref() == Some(monitor_id))
                     {
                         continue;
                     }
 
-                    if !configs.is_widget_enable_on_monitor(&self.definition.id, &monitor_id) {
+                    if !configs.is_widget_instance_allowed(
+                        &self.definition.id,
+                        monitor_id,
+                        &connected,
+                    ) {
                         continue;
                     }
 
                     let label =
-                        WidgetWebviewLabel::new(&self.definition.id, Some(&monitor_id), None);
+                        WidgetWebviewLabel::new(&self.definition.id, Some(monitor_id), None);
                     let instance = WidgetPod::create(label, None, PodSource::Static);
                     self.pods.upsert(instance.label.clone(), instance);
                 }

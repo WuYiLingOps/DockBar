@@ -69,6 +69,10 @@ dock:
     label: Items
     middle_click_action:
       close_app: Close App
+  default_monitor_fallback: Primary monitor (fallback)
+  display_monitor:
+    label: Show dock on
+    primary: Primary monitor
       label: Middle Click Action
       open_new_instance: Open New Instance
     pinned_visibility:

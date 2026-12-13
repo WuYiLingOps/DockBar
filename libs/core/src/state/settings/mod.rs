@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_alias::serde_alias;
 
 use crate::resource::WidgetId;
-use crate::system_state::MonitorId;
+use crate::system_state::{MonitorId, PhysicalMonitor};
 use crate::{
     error::Result,
     resource::IconPackId,
@@ -140,6 +140,10 @@ pub struct DockBarSettings {
     pub hover_show_app_name: bool,
     /// magnification strength of the hovered icon (0 = disabled, 100 = max)
     pub icon_magnification: u32,
+    /// Monitor the dock is shown on (`None` = primary monitor). Only meaningful
+    /// for `ReplicaByMonitor` widgets like the dock; per-monitor enable switches
+    /// still apply on top of it.
+    pub default_monitor: Option<MonitorId>,
 }
 
 impl Default for DockBarSettings {
@@ -169,6 +173,7 @@ impl Default for DockBarSettings {
             middle_click_action: WegMiddleClickAction::OpenNewInstance,
             hover_show_app_name: true,
             icon_magnification: 40,
+            default_monitor: None,
         }
     }
 }
@@ -177,6 +182,23 @@ impl DockBarSettings {
     /// total height or width of the dock, depending on the Position
     pub fn total_size(&self) -> u32 {
         self.size + (self.padding * 2) + (self.margin * 2)
+    }
+
+    /// Resolves the monitor the dock should be shown on: the configured one when
+    /// still connected, otherwise the primary monitor, otherwise the first
+    /// connected one.
+    pub fn resolve_dock_monitor(&self, connected: &[PhysicalMonitor]) -> MonitorId {
+        if let Some(id) = &self.default_monitor
+            && connected.iter().any(|m| &m.id == id)
+        {
+            return id.clone();
+        }
+        connected
+            .iter()
+            .find(|m| m.is_primary)
+            .or_else(|| connected.first())
+            .map(|m| m.id.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -414,6 +436,27 @@ impl Settings {
         self.monitors_v3
             .get(monitor_id)
             .is_none_or(|monitor_config| monitor_config.by_widget.is_widget_enabled(widget_id))
+    }
+
+    /// Whether a `ReplicaByMonitor` widget instance should exist on `monitor_id`.
+    ///
+    /// Combines the per-monitor enable switch (`is_widget_enabled_on_monitor`)
+    /// with the dock's "default monitor" selection: the dock only exists on the
+    /// resolved monitor (configured one, falling back to the primary). Other
+    /// widgets are unaffected and may exist on every enabled monitor.
+    pub fn is_widget_instance_allowed(
+        &self,
+        widget_id: &WidgetId,
+        monitor_id: &MonitorId,
+        connected: &[PhysicalMonitor],
+    ) -> bool {
+        if widget_id == &WidgetId::known_dock() {
+            let resolved = self.by_widget.dock.resolve_dock_monitor(connected);
+            if &resolved != monitor_id {
+                return false;
+            }
+        }
+        self.is_widget_enabled_on_monitor(widget_id, monitor_id)
     }
 }
 

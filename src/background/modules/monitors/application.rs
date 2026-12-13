@@ -9,7 +9,8 @@ use windows::{
         DisplayManagerPathsFailedOrInvalidatedEventArgs,
     },
     Foundation::TypedEventHandler,
-    Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE,
+    Win32::UI::WindowsAndMessaging::SPI_SETWORKAREA,
+    Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_SETTINGCHANGE},
 };
 
 use crate::{
@@ -133,6 +134,16 @@ impl MonitorManager {
         subscribe_to_background_window(|event, _w_param, _l_param| {
             if event == WM_DISPLAYCHANGE {
                 log::debug!("Displays changed");
+                Self::request_display_state_refresh();
+            }
+            Ok(())
+        });
+        // The taskbar can move/resize (auto-hide toggle, docked edge change) without
+        // any display topology change; the shell broadcasts WM_SETTINGCHANGE for it
+        // and the work areas then differ, which `snapshot_physical_monitors` diffs.
+        subscribe_to_background_window(|event, w_param, _l_param| {
+            if event == WM_SETTINGCHANGE && w_param as u32 == SPI_SETWORKAREA.0 {
+                log::debug!("Work area changed");
                 Self::request_display_state_refresh();
             }
             Ok(())
@@ -306,10 +317,6 @@ impl MonitorManager {
         }
 
         Ok(changed)
-    }
-
-    pub fn get_cached_ids(&self) -> Vec<MonitorId> {
-        self.state_views.keys()
     }
 
     pub fn get_cached_data(&self) -> Vec<PhysicalMonitor> {

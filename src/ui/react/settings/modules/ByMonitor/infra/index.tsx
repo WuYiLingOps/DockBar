@@ -1,5 +1,6 @@
 import type { PhysicalMonitor, Widget } from "@dockbar/lib/types";
 import { ResourceText } from "libs/ui/react/components/ResourceText/index.tsx";
+import { useTranslation } from "react-i18next";
 
 import { widgets } from "../../../state/resources.ts";
 import { settings } from "../../../state/mod.ts";
@@ -7,6 +8,7 @@ import { settings } from "../../../state/mod.ts";
 import { Monitor } from "../../../components/monitor/index.tsx";
 import { SettingsGroup, SettingsOption } from "../../../components/SettingsBox/index.tsx";
 import { WidgetSettingsModal } from "./WidgetSettingsModal.tsx";
+import { DockDisplayMonitorOption } from "./DockDisplayMonitor.tsx";
 import cs from "./index.module.css";
 import { monitors } from "../../../state/system.ts";
 
@@ -63,11 +65,18 @@ export function MonitorConfig({ device }: MonitorConfigProps) {
 }
 
 export function SettingsByMonitor() {
+  const { t } = useTranslation();
   const devices = monitors.value;
   const settingsByMonitor = settings.value.monitorsV3;
 
   return (
     <>
+      <SettingsGroup>
+        <SettingsOption>
+          <b>{t("dock.label")}</b>
+          <DockDisplayMonitorOption />
+        </SettingsOption>
+      </SettingsGroup>
       {devices.map((device) => {
         let monitor = settingsByMonitor[device.id];
         if (!monitor) {

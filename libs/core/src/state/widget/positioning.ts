@@ -59,30 +59,33 @@ export function adjustPositionByPlacement({
 export function fitIntoMonitor({ x, y, width, height }: Frame): Frame {
   const monitor = monitorFromPoint(Math.round(x), Math.round(y)) || primaryMonitor();
   if (monitor) {
-    width = Math.min(width, monitor.rect.right - monitor.rect.left);
-    height = Math.min(height, monitor.rect.bottom - monitor.rect.top);
+    // Clamp to the work area (excludes the taskbar) so popups/toolbars never end
+    // up beneath system bars.
+    const area = monitor.workRect;
+    width = Math.min(width, area.right - area.left);
+    height = Math.min(height, area.bottom - area.top);
 
     const x2 = x + width;
     const y2 = y + height;
 
     // check left edge
-    if (x < monitor.rect.left) {
-      x = monitor.rect.left;
+    if (x < area.left) {
+      x = area.left;
     }
 
     // check top edge
-    if (y < monitor.rect.top) {
-      y = monitor.rect.top;
+    if (y < area.top) {
+      y = area.top;
     }
 
     // check right edge
-    if (x2 > monitor.rect.right) {
-      x = monitor.rect.right - width;
+    if (x2 > area.right) {
+      x = area.right - width;
     }
 
     // check bottom edge
-    if (y2 > monitor.rect.bottom) {
-      y = monitor.rect.bottom - height;
+    if (y2 > area.bottom) {
+      y = area.bottom - height;
     }
   }
 

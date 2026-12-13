@@ -191,7 +191,7 @@ slu_commands_declaration! {
     RegisterAppBar =
         @webview()
         @fallible()
-        register_app_bar(rect: Rect, edge: AppBarEdge),
+        register_app_bar(rect: Rect, edge: AppBarEdge) -> Rect,
     UnregisterAppBar =
         @webview()
         @fallible()

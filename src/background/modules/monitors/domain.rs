@@ -10,6 +10,7 @@ impl TryFrom<Monitor> for PhysicalMonitor {
             id,
             name,
             rect: m.rect()?,
+            work_rect: m.work_rect()?,
             scale_factor: m.scale_factor()?,
             is_primary: m.is_primary(),
             hdr: m.hdr_state().unwrap_or(None),

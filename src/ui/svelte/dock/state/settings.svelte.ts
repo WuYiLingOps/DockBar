@@ -1,4 +1,5 @@
 import { DockBarCommand, invoke, RuntimeStyleSheet, Widget } from "@dockbar/lib";
+import type { Rect } from "@dockbar/lib/types";
 import { Alignment, DockBarSide, HideMode } from "@dockbar/lib/types";
 import { isTouchPrimary } from "libs/ui/svelte/utils";
 import { locale } from "../i18n/index.ts";
@@ -11,7 +12,7 @@ import { rootEffectAsync } from "libs/ui/svelte/utils/RootEffect.svelte.ts";
 let isWidgetReady = $state(false);
 const settings = $derived(_settings.value.byWidget["@dockbar/dock"]);
 
-const workArea = $derived(systemState.currentMonitor.rect);
+const workArea = $derived(systemState.currentMonitor.workRect);
 
 const widgetRect = $derived.by(() => {
   const wa = workArea;
@@ -186,13 +187,61 @@ async function updateWidgetPosition() {
   }
 
   if (hideMode === HideMode.Never || isTouch) {
-    await invoke(DockBarCommand.RegisterAppBar, {
+    // The shell may grant a different rect than requested (e.g. stacked above the
+    // native taskbar on the same edge); realign the window to what was approved so
+    // the dock never overlaps another bar while registered as an AppBar.
+    const approvedRect = await invoke(DockBarCommand.RegisterAppBar, {
       rect: hitboxRect,
       edge: position as any,
     });
+    if (!rectsEqual(approvedRect, hitboxRect)) {
+      const realigned = widgetRectFromApproval(approvedRect);
+      await Widget.self.setPosition(realigned.webviewRect);
+    }
   } else {
     await invoke(DockBarCommand.UnregisterAppBar);
   }
+}
+
+function rectsEqual(a: Rect, b: Rect): boolean {
+  return a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
+}
+
+/**
+ * Recomputes the webview rect from a shell-approved hitbox rect: the approved rect
+ * replaces the hitbox placement on the dock edge, keeping the same size and the
+ * same headroom expansion as the regular `widgetRect` computation.
+ */
+function widgetRectFromApproval(approved: Rect): { hitboxRect: Rect; webviewRect: Rect } {
+  const wa = workArea;
+  const hitboxRect: Rect = { ...approved };
+  const webviewRect: Rect = { ...approved };
+
+  switch (settings.position) {
+    case DockBarSide.Left:
+      webviewRect.right = Math.min(wa.right, approved.right + headroomScaled());
+      break;
+    case DockBarSide.Right:
+      webviewRect.left = Math.max(wa.left, approved.left - headroomScaled());
+      break;
+    case DockBarSide.Top:
+      webviewRect.bottom = Math.min(wa.bottom, approved.bottom + headroomScaled());
+      break;
+    case DockBarSide.Bottom:
+      webviewRect.top = Math.max(wa.top, approved.top - headroomScaled());
+      break;
+  }
+
+  return { hitboxRect, webviewRect };
+}
+
+function headroomScaled(): number {
+  const scale = systemState.currentMonitor.scaleFactor;
+  const bulge = (settings.iconMagnification ?? 0) > 0 ? settings.size : 0;
+  return Math.round(
+    (isHorizontalDock() ? bulge + 12 + 30 + 16 : settings.margin + settings.padding + settings.size * 2 + 120 + 16) *
+      scale,
+  );
 }
 
 Widget.self.attachPosition();

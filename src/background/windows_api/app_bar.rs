@@ -3,8 +3,8 @@ use std::sync::LazyLock;
 use windows::Win32::{
     Foundation::{HWND, LPARAM, RECT},
     UI::Shell::{
-        ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_REMOVE, ABM_SETPOS, ABM_SETSTATE,
-        ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
+        ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS,
+        ABM_SETSTATE, ABS_ALWAYSONTOP, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage,
     },
 };
 
@@ -82,7 +82,15 @@ impl AppBarData {
         self.0.rc = rect;
     }
 
-    pub fn register_as_new_bar(&mut self) -> Result<()> {
+    /// Registers the bar (ABM_NEW on first call) and negotiates its position.
+    ///
+    /// The standard AppBar contract is QUERYPOS → SETPOS: `ABM_QUERYPOS` lets the
+    /// shell adjust the requested rect to avoid other appbars (e.g. stack on top of
+    /// the taskbar when both share an edge), and `ABM_SETPOS` commits that approved
+    /// rect while shrinking the work area accordingly. Returns the approved rect so
+    /// callers can align the window to what the shell actually granted instead of
+    /// blindly overlapping whatever else sits on that edge.
+    pub fn register_as_new_bar(&mut self) -> Result<RECT> {
         let mut data = self.0;
         let addr = data.hWnd.0 as isize;
         let mut guard = REGISTERED_BARS.lock();
@@ -95,23 +103,27 @@ impl AppBarData {
             guard.push(addr);
         }
 
-        // Skip the ABM_SETPOS when edge+rect didn't change; the shell recomputes
-        // the work area on every SETPOS, and redundant calls destabilize system
-        // flyouts (Win+P etc.) while they read the work area.
+        // Skip the QUERYPOS/SETPOS cycle when edge+rect didn't change; the shell
+        // recomputes the work area on every SETPOS, and redundant calls destabilize
+        // system flyouts (Win+P etc.) while they read the work area.
         let mut state = REGISTERED_BAR_STATE.lock();
         if let Some((_, last_rect, last_edge)) = state.iter().find(|(a, _, _)| *a == addr)
             && rects_equal(last_rect, &data.rc)
             && *last_edge == data.uEdge
         {
-            return Ok(());
+            return Ok(*last_rect);
         }
+
+        // Ask the shell to adjust the requested rect (moves it to avoid other bars).
+        unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut data) };
+        // Commit the adjusted rect; the shell returns it in `data.rc`.
         unsafe { SHAppBarMessage(ABM_SETPOS, &mut data) };
         if let Some(entry) = state.iter_mut().find(|(a, _, _)| *a == addr) {
             *entry = (addr, data.rc, data.uEdge);
         } else {
             state.push((addr, data.rc, data.uEdge));
         }
-        Ok(())
+        Ok(data.rc)
     }
 
     pub fn unregister_bar(&mut self) -> Result<()> {

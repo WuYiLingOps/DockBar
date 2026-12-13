@@ -15,7 +15,10 @@ function inRange(value: number, origin: number) {
 }
 
 const _mouseAtEdge = $derived.by((): DockBarSide | null => {
-  const box = _currentMonitor.rect;
+  // Edge detection uses the work area (excludes the taskbar) so that waking the
+  // dock matches where it actually docks, not the physical screen edge hidden
+  // behind system bars.
+  const box = _currentMonitor.workRect;
   const x = mousePos.value.x;
   const y = mousePos.value.y;
 

@@ -2,7 +2,10 @@ pub mod application;
 pub mod infrastructure;
 
 use application::AppSettings;
-use dockbar_core::{resource::WidgetId, system_state::MonitorId};
+use dockbar_core::{
+    resource::WidgetId,
+    system_state::{MonitorId, PhysicalMonitor},
+};
 use uuid::Uuid;
 
 impl AppSettings {
@@ -10,13 +13,17 @@ impl AppSettings {
         self.settings.is_widget_enabled(widget_id)
     }
 
-    pub fn is_widget_enable_on_monitor(
+    /// Whether a `ReplicaByMonitor` instance may exist on the given monitor,
+    /// accounting for both the per-monitor enable switch and the dock's
+    /// "default monitor" selection.
+    pub fn is_widget_instance_allowed(
         &self,
         widget_id: &WidgetId,
         monitor_id: &MonitorId,
+        connected: &[PhysicalMonitor],
     ) -> bool {
         self.settings
-            .is_widget_enabled_on_monitor(widget_id, monitor_id)
+            .is_widget_instance_allowed(widget_id, monitor_id, connected)
     }
 
     pub fn is_dock_enabled(&self) -> bool {

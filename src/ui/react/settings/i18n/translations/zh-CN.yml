@@ -70,6 +70,10 @@ dock:
     middle_click_action:
       close_app: 关闭应用
       label: 中键操作
+  default_monitor_fallback: 主显示器（已回退）
+  display_monitor:
+    label: Dock 显示位置
+    primary: 主显示器
       open_new_instance: 打开新实例
     pinned_visibility:
       always: 总是

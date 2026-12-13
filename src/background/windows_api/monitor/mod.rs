@@ -232,6 +232,17 @@ impl Monitor {
         })
     }
 
+    /// The usable area of the monitor, excluding system bars (taskbar, appbars).
+    pub fn work_rect(&self) -> Result<Rect> {
+        let rect = WindowsApi::monitor_info(self.0)?.monitorInfo.rcWork;
+        Ok(Rect {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+        })
+    }
+
     pub fn scale_factor(&self) -> Result<f64> {
         let monitor_scale_factor = WindowsApi::get_monitor_scale_factor(self.0)?;
         let text_scale_factor = SystemSettings::instance().get_text_scale_factor()?;

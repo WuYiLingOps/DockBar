@@ -11,6 +11,8 @@ pub struct PhysicalMonitor {
     pub id: MonitorId,
     pub name: String,
     pub rect: Rect,
+    /// The usable area of the monitor, excluding system bars (taskbar, appbars).
+    pub work_rect: Rect,
     pub scale_factor: f64,
     pub is_primary: bool,
     /// `None` when the monitor does not support HDR / advanced color.

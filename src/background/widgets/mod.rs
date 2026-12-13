@@ -411,11 +411,14 @@ impl crate::tauri_handlers::Handlers {
         Ok(())
     }
 
+    /// Registers the window as a Shell AppBar and returns the rect the shell
+    /// approved for it (which may differ from the requested one when other bars
+    /// occupy the same edge, e.g. the native taskbar).
     pub fn register_app_bar(
         webview: tauri::WebviewWindow,
         rect: Rect,
         edge: AppBarEdge,
-    ) -> Result<()> {
+    ) -> Result<Rect> {
         let label = WidgetWebviewLabel::try_from_raw(webview.label())?;
         log::info!(target: &label.decoded, "Registering as Shell Bar");
 
@@ -425,7 +428,7 @@ impl crate::tauri_handlers::Handlers {
             // this invoke was in flight; registering with a dead handle is what
             // spammed `0x80070578 无效的窗口句柄` in the logs. Nothing to do.
             log::warn!(target: &label.decoded, "Skipping shell bar registration: window handle is gone.");
-            return Ok(());
+            return Ok(rect);
         }
         let rect = RECT {
             left: rect.left,
@@ -436,8 +439,13 @@ impl crate::tauri_handlers::Handlers {
         let mut app_bar = AppBarData::from_handle(hwnd);
         app_bar.set_rect(rect);
         app_bar.set_edge(edge);
-        app_bar.register_as_new_bar()?;
-        Ok(())
+        let approved = app_bar.register_as_new_bar()?;
+        Ok(Rect {
+            left: approved.left,
+            top: approved.top,
+            right: approved.right,
+            bottom: approved.bottom,
+        })
     }
 
     pub fn unregister_app_bar(webview: tauri::WebviewWindow) -> Result<()> {
