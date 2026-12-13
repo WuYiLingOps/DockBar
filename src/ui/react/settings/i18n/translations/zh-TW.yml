@@ -70,10 +70,6 @@ dock:
     middle_click_action:
       close_app: 關閉應用程式
       label: 中鍵點擊操作
-  default_monitor_fallback: 主顯示器（已回退）
-  display_monitor:
-    label: Dock 顯示位置
-    primary: 主顯示器
       open_new_instance: 開啟新視窗
     pinned_visibility:
       always: 總是
@@ -87,6 +83,10 @@ dock:
       all: 全部
       label: 未鎖定的物品可見性
       on_monitor: 在顯示器上
+  default_monitor_fallback: 主顯示器（已回退）
+  display_monitor:
+    label: Dock 顯示位置
+    primary: 主顯示器
   label: Dock
   margin: 邊距
   mode:
