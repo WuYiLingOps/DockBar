@@ -327,6 +327,14 @@ slu_commands_declaration! {
         #[cfg_attr(all(feature = "gen-binds", not(feature = "salvo")), ts(optional = nullable))]
         umid: Option<String>
     ),
+    WegUnpinItem =
+        @webview()
+        @fallible()
+        dock_unpin_item(
+        path: std::path::PathBuf,
+        #[cfg_attr(all(feature = "gen-binds", not(feature = "salvo")), ts(optional = nullable))]
+        umid: Option<String>
+    ),
     WegImportPinnedTaskbarItems =
         @webview()
         @fallible()

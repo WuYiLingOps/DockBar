@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::LazyLock;
 
 use dockbar_core::{
@@ -10,9 +11,11 @@ use uuid::Uuid;
 use crate::{
     error::{Result, ResultLogExt},
     modules::apps::application::msix::MsixAppsManager,
+    modules::start::application::StartMenuManager,
     utils::{atomic_write_file, constants::DOCKBAR_COMMON},
     widgets::dock::handler::resolve_relaunch_from_path,
     widgets::dock::native_taskbar::get_windows_taskbar_pinned_apps,
+    windows_api::WindowsApi,
 };
 
 pub static DOCK_ITEMS_MANAGER: LazyLock<DockItemsManager> = LazyLock::new(|| {
@@ -33,7 +36,16 @@ impl DockItemsManager {
     }
 
     pub fn write(&self, mut items: DockItems) -> Result<()> {
+        let before = items.left.len() + items.center.len() + items.right.len();
         items.sanitize();
+        let sanitize_removed = before != items.left.len() + items.center.len() + items.right.len();
+        if sanitize_removed {
+            log::info!(
+                "Write dropped {} stale dock item(s); broadcasting corrected state",
+                before - (items.left.len() + items.center.len() + items.right.len())
+            );
+        }
+
         let path = DOCKBAR_COMMON
             .widget_data_dir(&WidgetId::known_dock())
             .join("state.yml");
@@ -43,7 +55,76 @@ impl DockItemsManager {
         let mut guard = self.items.lock();
         atomic_write_file(&path, serde_yaml::to_string(&items)?.as_bytes())?;
         *guard = items;
+        drop(guard);
+
+        // `sanitize` drops items whose target no longer exists (e.g. an
+        // uninstalled app). The webview that submitted this state still holds
+        // those dead items in memory, so without a broadcast their icons keep
+        // showing and the next autosave writes them back again. Push the
+        // corrected state to every dock webview. This converges: the follow-up
+        // save contains no dead items, so sanitize removes nothing and emits
+        // no further event.
+        if sanitize_removed {
+            self.broadcast();
+        }
         Ok(())
+    }
+
+    /// Pushes the authoritative state to every dock webview so their in-memory
+    /// state is replaced with what the backend holds.
+    pub fn broadcast(&self) {
+        crate::app::emit_to_webviews(
+            dockbar_core::handlers::DockBarEvent::DockItemsChanged,
+            self.get(),
+        );
+    }
+
+    /// Inserts a pinned item at the end of the pinned zone (before the divider),
+    /// persists it and broadcasts. Doing this on the authoritative state means an
+    /// immediately following unpin always finds the item — no reliance on the
+    /// dock webview's debounced save to make it visible first.
+    pub fn pin_item(&self, item: DockItemData) -> Result<()> {
+        let mut items = self.get();
+        let (mut center, trailing) = split_trailing_separators(items.center.clone());
+        center.push(DockItem::AppOrFile(item));
+        center.extend(trailing);
+        items.center = center;
+        ensure_default_separator(&mut items);
+        self.write(items)?;
+        self.broadcast();
+        Ok(())
+    }
+
+    /// Removes dock items matching a predicate from all sections, persists and
+    /// broadcasts. Returns the number of items removed.
+    pub fn unpin_item(&self, matches: impl Fn(&DockItemData) -> bool) -> Result<usize> {
+        let items = self.get();
+        let mut removed = 0usize;
+        let mut prune = |section: &Vec<DockItem>| -> Vec<DockItem> {
+            section
+                .iter()
+                .filter(|item| match item {
+                    DockItem::AppOrFile(data) if matches(data) => {
+                        removed += 1;
+                        false
+                    }
+                    _ => true,
+                })
+                .cloned()
+                .collect()
+        };
+
+        let mut next = items.clone();
+        next.left = prune(&items.left);
+        next.center = prune(&items.center);
+        next.right = prune(&items.right);
+        if removed == 0 {
+            return Ok(0);
+        }
+        ensure_default_separator(&mut next);
+        self.write(next)?;
+        self.broadcast();
+        Ok(removed)
     }
 
     pub fn load(&self) -> Result<()> {
@@ -185,6 +266,138 @@ fn split_trailing_separators(mut items: Vec<DockItem>) -> (Vec<DockItem>, Vec<Do
         .map_or(0, |idx| idx + 1);
     let trailing = items.split_off(split);
     (items, trailing)
+}
+
+/// Whether a pinned item's app is still installed, checked through the several
+/// addresses a dock item can carry:
+///
+/// 1. `path` exists (exe, file, folder, or the `.lnk` shortcut itself)
+/// 2. `.lnk` gone but the app is still installed: some start-menu shortcut
+///    still resolves to the same `relaunch` target or umid
+/// 3. umid-only (MSIX/packaged) items: see `is_umid_registered`
+///
+/// `relaunch` pointing at an existing executable is NOT enough on its own: a
+/// leftover portable `.exe` would resurrect entries for fully uninstalled apps,
+/// which is the residue this check exists to remove.
+fn is_item_installed(item: &DockItemData) -> bool {
+    let is_lnk = item
+        .path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
+    if !is_lnk {
+        return item.path.exists();
+    }
+
+    // the shortcut file itself is enough
+    if item.path.exists() {
+        return true;
+    }
+
+    // shortcut deleted: the app is only still installed if some start-menu
+    // shortcut still resolves to the same launch target or umid
+    let start_menu = StartMenuManager::instance();
+    let target_covered = item.relaunch.as_ref().is_some_and(|relaunch| {
+        start_menu
+            .get_by_target(Path::new(&relaunch.command))
+            .is_some()
+    });
+    let umid_covered = item
+        .umid
+        .as_deref()
+        .is_some_and(|umid| start_menu.has_shortcut_with_umid(umid));
+
+    is_deleted_lnk_installed(item, target_covered, umid_covered)
+}
+
+/// The decision for a `.lnk` dock item whose shortcut file is gone. Split from
+/// the shell-backed lookups so the matrix is unit-testable without a populated
+/// `StartMenuManager`.
+fn is_deleted_lnk_installed(item: &DockItemData, target_covered: bool, umid_covered: bool) -> bool {
+    // without a stored launch target there is no way to launch or identify the
+    // item anymore: keeping it would only show a dead icon
+    if item.relaunch.is_none() {
+        return false;
+    }
+    target_covered || umid_covered
+}
+
+/// One validity layer shared by `is_item_installed`: MSIX/umid-only items.
+fn is_umid_registered(umid: &str) -> bool {
+    // packaged apps: the package catalog is the source of truth
+    if WindowsApi::is_uwp_package_id(umid) {
+        return true;
+    }
+    // win32 shortcuts carrying an umid (media players etc.): the start menu
+    // watcher keeps this set fresh across installs and uninstalls
+    StartMenuManager::instance().has_shortcut_with_umid(umid)
+}
+
+/// Removes pinned items whose app was uninstalled. Unlike `DockItems::sanitize`
+/// (shape-level checks only), this performs disk/registry-backed checks, so it
+/// runs on a background trigger, never on hot paths.
+///
+/// Returns the pruned items and whether anything changed.
+fn prune_dead_items(items: &DockItems) -> (DockItems, bool) {
+    let prune_section = |section: &Vec<DockItem>| -> Vec<DockItem> {
+        section
+            .iter()
+            .filter(|item| match item {
+                DockItem::AppOrFile(data) => {
+                    if data.umid.is_none() && data.path.as_os_str().is_empty() {
+                        return true;
+                    }
+                    match &data.umid {
+                        Some(umid) if data.path.as_os_str().is_empty() => is_umid_registered(umid),
+                        _ => is_item_installed(data),
+                    }
+                }
+                _ => true,
+            })
+            .cloned()
+            .collect()
+    };
+
+    let pruned = DockItems {
+        is_reorder_disabled: items.is_reorder_disabled,
+        left: prune_section(&items.left),
+        center: prune_section(&items.center),
+        right: prune_section(&items.right),
+    };
+
+    let changed = pruned.left.len() != items.left.len()
+        || pruned.center.len() != items.center.len()
+        || pruned.right.len() != items.right.len();
+    (pruned, changed)
+}
+
+impl DockItemsManager {
+    /// Re-checks every pinned item against the current install state and, when
+    /// some were uninstalled, persists and broadcasts the pruned list so dock
+    /// webviews drop them (their exit animation plays via the reload).
+    ///
+    /// Called debounced on `StartMenuEvent::ItemsRefreshed` (start-menu watcher
+    /// and package uninstall events) and once at startup, so both win32 shortcut
+    /// removals and MSIX uninstall get caught shortly after they happen.
+    pub fn prune_uninstalled(&self) {
+        let items = self.get();
+        let (pruned, changed) = prune_dead_items(&items);
+        if !changed {
+            return;
+        }
+
+        log::info!(
+            "Removing {} uninstalled app(s) from the dock",
+            (items.left.len() + items.center.len() + items.right.len())
+                - (pruned.left.len() + pruned.center.len() + pruned.right.len())
+        );
+        // ensure_default_separator keeps the pinned/temporal divider that the
+        // pruned item could have been adjacent to
+        let mut pruned = pruned;
+        ensure_default_separator(&mut pruned);
+        if self.write(pruned).is_ok() {
+            self.broadcast();
+        }
+    }
 }
 
 /// Ensures the pinned/temporal divider exists at the end of center. The
@@ -603,5 +816,155 @@ mod tests {
 
         assert_eq!(body.len(), 1);
         assert!(trailing.is_empty());
+    }
+
+    fn umid_item(name: &str, umid: &str, path: &str) -> DockItem {
+        DockItem::AppOrFile(DockItemData {
+            id: Uuid::new_v4(),
+            display_name: name.to_string(),
+            umid: Some(umid.to_string()),
+            path: path.into(),
+            pinned: true,
+            prevent_pinning: false,
+            relaunch: None,
+        })
+    }
+
+    #[test]
+    fn test_prune_keeps_existing_paths_and_special_items() {
+        let existing = std::env::temp_dir().join("dockbar_prune_test_existing.exe");
+        std::fs::write(&existing, b"stub").expect("stub file must be creatable");
+
+        let items = DockItems {
+            is_reorder_disabled: false,
+            left: vec![DockItem::Media { id: Uuid::new_v4() }],
+            center: vec![
+                DockItem::AppOrFile(DockItemData {
+                    id: Uuid::new_v4(),
+                    display_name: "Existing".to_string(),
+                    umid: None,
+                    path: existing.clone(),
+                    pinned: true,
+                    prevent_pinning: false,
+                    relaunch: None,
+                }),
+                DockItem::Separator { id: Uuid::new_v4() },
+            ],
+            right: vec![],
+        };
+
+        let (pruned, changed) = prune_dead_items(&items);
+
+        assert!(!changed, "nothing uninstalled, nothing must change");
+        assert_eq!(pruned.center.len(), 2, "app and separator must survive");
+        std::fs::remove_file(&existing).ok();
+    }
+
+    #[test]
+    fn test_prune_drops_missing_plain_path() {
+        let items = DockItems {
+            is_reorder_disabled: false,
+            left: vec![],
+            center: vec![app_item("uninstalled_app")], // C:\uninstalled_app.exe does not exist
+            right: vec![],
+        };
+
+        let (pruned, changed) = prune_dead_items(&items);
+
+        assert!(changed, "the uninstalled item must be removed");
+        assert!(pruned.center.is_empty());
+    }
+
+    #[test]
+    fn test_prune_drops_missing_umid_only_item() {
+        // MSIX/packaged items carry an umid with an empty path (or a stale one);
+        // an umid that resolves to nothing means the package was uninstalled.
+        let items = DockItems {
+            is_reorder_disabled: false,
+            left: vec![],
+            center: vec![umid_item(
+                "Packaged",
+                "DockBar.DefinitelyUninstalled_p6yyn03m1894e!App",
+                "",
+            )],
+            right: vec![],
+        };
+
+        let (pruned, changed) = prune_dead_items(&items);
+
+        assert!(changed, "uninstalled packaged item must be removed");
+        assert!(pruned.center.is_empty());
+    }
+
+    #[test]
+    fn test_prune_drops_missing_lnk_without_relaunch() {
+        // A shortcut gone from disk with no stored launch target cannot be
+        // identified anymore: treat as uninstalled rather than keeping a dead icon.
+        let items = DockItems {
+            is_reorder_disabled: false,
+            left: vec![],
+            center: vec![lnk_item("C:\\definitely\\missing\\removed.lnk", None)],
+            right: vec![],
+        };
+
+        let (pruned, changed) = prune_dead_items(&items);
+
+        assert!(changed, "unidentifiable dead shortcut must be removed");
+        assert!(pruned.center.is_empty());
+    }
+
+    #[test]
+    fn test_deleted_lnk_decision_matrix() {
+        let with_target = |relaunch: bool| -> DockItemData {
+            DockItemData {
+                id: Uuid::new_v4(),
+                display_name: "Shortcut".to_string(),
+                umid: None,
+                path: "C:\\definitely\\missing\\app.lnk".into(),
+                pinned: true,
+                prevent_pinning: false,
+                relaunch: relaunch.then(|| dockbar_core::system_state::Relaunch {
+                    command: "C:\\app\\target.exe".into(),
+                    args: None,
+                    working_dir: None,
+                    icon: None,
+                }),
+            }
+        };
+
+        // no stored launch target: unidentifiable, drop regardless of lookups
+        assert!(!is_deleted_lnk_installed(&with_target(false), false, false));
+        assert!(!is_deleted_lnk_installed(&with_target(false), true, true));
+
+        // target: keep only while some start-menu shortcut still resolves to it
+        assert!(!is_deleted_lnk_installed(&with_target(true), false, false));
+        assert!(is_deleted_lnk_installed(&with_target(true), true, false));
+
+        // umid alone also counts as installed
+        assert!(is_deleted_lnk_installed(&with_target(true), false, true));
+    }
+
+    #[test]
+    fn test_prune_alone_never_removes_boundary_separator() {
+        let items = DockItems {
+            is_reorder_disabled: false,
+            left: vec![],
+            center: vec![
+                app_item("gone_app"),
+                DockItem::Separator { id: Uuid::new_v4() },
+            ],
+            right: vec![],
+        };
+
+        let (pruned, changed) = prune_dead_items(&items);
+        assert!(changed);
+
+        // prune_uninstalled re-adds the divider after pruning
+        let mut pruned = pruned;
+        ensure_default_separator(&mut pruned);
+        assert!(
+            matches!(pruned.center.last(), Some(DockItem::Separator { .. })),
+            "pinned/temporal divider must survive the cleanup"
+        );
     }
 }

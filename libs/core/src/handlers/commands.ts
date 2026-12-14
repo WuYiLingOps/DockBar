@@ -64,5 +64,6 @@ export enum DockBarCommand {
   WegKillApp = "dock_kill_app",
   WegToggleWindowState = "dock_toggle_window_state",
   WegPinItem = "dock_pin_item",
+  WegUnpinItem = "dock_unpin_item",
   WegImportPinnedTaskbarItems = "dock_import_pinned_taskbar_items",
 }

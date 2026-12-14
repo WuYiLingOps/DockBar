@@ -10,7 +10,9 @@ use crate::{
     migrations::Migrations,
     modules::start::application::StartMenuManager,
     resources::RESOURCES,
-    state::application::{AppSettings, FULL_STATE, initialize_user_resources_watcher},
+    state::application::{
+        AppSettings, FULL_STATE, initialize_dock_items_pruning, initialize_user_resources_watcher,
+    },
     widgets::manager::{GAME_MODE_ACTIVE, WIDGET_MANAGER},
     windows_api::event_window::{IS_INTERACTIVE_SESSION, create_background_window},
 };
@@ -88,6 +90,8 @@ impl DockBarApp {
         register_win_hook()?;
 
         initialize_user_resources_watcher()?;
+        // subscribes the dock's uninstalled-app cleanup to start-menu/package refreshes
+        initialize_dock_items_pruning();
         Ok(())
     }
 

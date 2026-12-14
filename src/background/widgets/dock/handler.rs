@@ -151,7 +151,51 @@ impl crate::tauri_handlers::Handlers {
             relaunch,
         };
 
-        emit_to_webviews(DockBarEvent::DockAddItem, &item);
+        // Pin against the authoritative state and broadcast, so a subsequent
+        // unpin in the same session finds the item immediately. Using only
+        // DockAddItem left the item in the dock webview's memory until its
+        // debounced save, creating a race where "pin then unpin" failed.
+        DOCK_ITEMS_MANAGER.pin_item(item)?;
+        Ok(())
+    }
+
+    /// Removes a pinned item from the authoritative dock state and broadcasts
+    /// the corrected state. The app-picker uses this to unpin apps; matching is
+    /// by umid or executable path, mirroring the frontend's `isSameApp`.
+    pub fn dock_unpin_item(
+        webview: tauri::WebviewWindow,
+        path: PathBuf,
+        umid: Option<String>,
+    ) -> Result<()> {
+        request_widget_permission(&webview, WidgetPerm::ModifyConfiguration)?;
+
+        let lower_path = path.to_string_lossy().to_lowercase();
+        let matches = |data: &DockItemData| {
+            if let Some(item_umid) = &data.umid
+                && umid.as_ref().is_some_and(|u| u == item_umid)
+            {
+                return true;
+            }
+            // empty paths must not match each other: packaged apps all carry an
+            // empty path and would otherwise be removed together
+            if lower_path.is_empty() {
+                return false;
+            }
+            data.path.to_string_lossy().to_lowercase() == lower_path
+                || data
+                    .relaunch
+                    .as_ref()
+                    .is_some_and(|r| r.command.to_lowercase() == lower_path)
+        };
+
+        let removed = DOCK_ITEMS_MANAGER.unpin_item(matches)?;
+        if removed == 0 {
+            log::debug!("dock_unpin_item: no matching pinned item for path={path:?} umid={umid:?}");
+        } else {
+            log::info!(
+                "dock_unpin_item: removed {removed} pinned item(s) path={path:?} umid={umid:?}"
+            );
+        }
         Ok(())
     }
 

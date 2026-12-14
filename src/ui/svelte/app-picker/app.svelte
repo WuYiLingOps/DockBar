@@ -1,7 +1,14 @@
 <script lang="ts">
   import { Widget } from "@dockbar/lib";
   import { t, locale } from "./i18n/index.ts";
-  import { settings, appPickerState, isAlreadyOnDock, pinApp, closePicker } from "./state.svelte.ts";
+  import {
+    settings,
+    appPickerState,
+    isPinned,
+    pinApp,
+    unpinApp,
+    closePicker,
+  } from "./state.svelte.ts";
   import FileIcon from "libs/ui/svelte/components/Icon/FileIcon.svelte";
 
   $effect(() => {
@@ -34,28 +41,6 @@
     <span class="picker-title">{$t("title")}</span>
   </div>
 
-  {#if appPickerState.loading}
-    <div class="picker-empty">{$t("empty_loading")}</div>
-  {:else if appPickerState.filtered.length === 0}
-    <div class="picker-empty">{$t("empty")}</div>
-  {:else}
-    <!-- the grid is the main body: all installed apps, the search box only filters -->
-    <div class="apps-grid">
-      {#each appPickerState.filtered as app (app.umid ?? app.path.toString())}
-        <button
-          data-skin="default"
-          class="app-entry"
-          class:pinned={isAlreadyOnDock(app)}
-          title={app.displayName}
-          onclick={() => pinApp(app)}
-        >
-          <FileIcon class="app-icon" path={app.path.toString() || null} umid={app.umid} />
-          <span class="app-name">{app.displayName}</span>
-        </button>
-      {/each}
-    </div>
-  {/if}
-
   <input
     bind:this={searchInput}
     bind:value={appPickerState.search}
@@ -65,6 +50,35 @@
     placeholder={$t("search_placeholder")}
     spellcheck="false"
   />
+
+  {#if appPickerState.loading}
+    <div class="picker-empty">{$t("empty_loading")}</div>
+  {:else if appPickerState.filtered.length === 0}
+    <div class="picker-empty">{$t("empty")}</div>
+  {:else}
+    <!-- the grid is the main body: all installed apps, the search box only filters -->
+    <div class="apps-grid">
+      {#each appPickerState.filtered as app, index (app.umid ?? app.path.toString())}
+        {@const pinned = isPinned(app)}
+        <button
+          data-skin="default"
+          class="app-entry"
+          class:pinned
+          style:--stagger-index={index}
+          title={pinned ? $t("unpin_action") : app.displayName}
+          onclick={() => (pinned ? unpinApp(app) : pinApp(app))}
+        >
+          <span class="app-icon-wrap">
+            <FileIcon class="app-icon" path={app.path.toString() || null} umid={app.umid} />
+            {#if pinned}
+              <span class="pinned-badge" title={$t("pinned")}>✓</span>
+            {/if}
+          </span>
+          <span class="app-name">{app.displayName}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -99,12 +113,14 @@
 
   .apps-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
-    gap: var(--spacing-2xs);
+    grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+    gap: var(--spacing-xs);
     flex: 1;
     align-content: start;
     overflow-y: auto;
     overscroll-behavior: contain;
+    padding: var(--spacing-2xs);
+    margin: calc(-1 * var(--spacing-2xs));
   }
 
   .picker-empty {
@@ -116,34 +132,68 @@
   }
 
   .app-entry {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: var(--spacing-2xs);
-    padding: var(--spacing-2xs);
+    padding: var(--spacing-xs) var(--spacing-2xs);
     border: none;
     border-radius: var(--radius-m);
     background: transparent;
     cursor: pointer;
     text-align: center;
+    transition: background-color 120ms ease, transform 120ms ease;
   }
 
   .app-entry:hover {
-    background: var(--dockbar-std-ui-hover-color);
+    background: var(--dockbar-std-ui-hover-overlay);
   }
 
+  .app-entry:active {
+    transform: scale(0.94);
+  }
+
+  /* already-pinned apps dim out instead of getting an outline ring */
   .app-entry.pinned {
-    outline: 1px solid var(--system-accent-color);
+    opacity: 0.45;
+  }
+
+  .app-entry.pinned:hover {
+    opacity: 0.75;
+  }
+
+  .app-icon-wrap {
+    position: relative;
+    display: flex;
   }
 
   .app-icon {
-    width: 22px;
-    height: 22px;
+    width: 36px;
+    height: 36px;
+  }
+
+  .pinned-badge {
+    position: absolute;
+    top: -6px;
+    right: -8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    font-size: 9px;
+    line-height: 1;
+    color: var(--dockbar-std-ui-fg-color);
+    background-color: var(--system-accent-color);
+    border-radius: var(--radius-full);
+    pointer-events: none;
   }
 
   .app-name {
     max-width: 100%;
     font-size: 0.7rem;
+    line-height: 1.2;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -152,5 +202,34 @@
 
   .search-box {
     flex-shrink: 0;
+  }
+
+  /*
+   * Open animation, replayed on every show. The window toggles `data-widget-hidden`
+   * on :root (see Widget visibility); `@starting-style` alone can't be used because
+   * the document mounts while the window is still hidden. The whole popover scales
+   * in while each grid entry fades up with a small stagger (capped so late rows
+   * don't wait visibly; scrolling keeps revealing entries instantly).
+   */
+  @media (prefers-reduced-motion: no-preference) {
+    .app-picker {
+      transition: opacity 180ms ease, scale 180ms cubic-bezier(0.34, 1.3, 0.64, 1);
+      transform-origin: bottom center;
+    }
+    :root[data-widget-hidden] .app-picker {
+      opacity: 0;
+      scale: 0.92;
+    }
+
+    .app-entry {
+      transition: background-color 120ms ease, transform 120ms ease,
+        opacity 160ms ease calc(var(--stagger-index, 0) * 14ms),
+        translate 160ms ease calc(var(--stagger-index, 0) * 14ms);
+    }
+    :root[data-widget-hidden] .app-entry {
+      opacity: 0;
+      translate: 0 6px;
+      transition-delay: 0ms;
+    }
   }
 </style>

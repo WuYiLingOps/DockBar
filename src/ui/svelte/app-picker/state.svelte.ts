@@ -50,21 +50,36 @@ export const appPickerState = new AppPickerState();
 
 export { settings };
 
+function matchesApp(item: DockItem, app: StartMenuEntry): boolean {
+  return (
+    item.type === "AppOrFile" &&
+    isSameApp(
+      { umid: item.umid, path: item.path, relaunchCommand: item.relaunch?.command ?? null },
+      { umid: app.umid, path: app.path.toString() },
+    )
+  );
+}
+
 /** Whether the app is already on the dock (pinned or just open). */
 export function isAlreadyOnDock(app: StartMenuEntry): boolean {
-  return dockItems.some(
-    (item) =>
-      item.type === "AppOrFile" &&
-      isSameApp(
-        { umid: item.umid, path: item.path, relaunchCommand: item.relaunch?.command ?? null },
-        { umid: app.umid, path: app.path.toString() },
-      ),
-  );
+  return dockItems.some((item) => matchesApp(item, app));
+}
+
+/** Whether the app has a pinned dock entry (vs. merely an open window). */
+export function isPinned(app: StartMenuEntry): boolean {
+  return dockItems.some((item) => item.type === "AppOrFile" && item.pinned && matchesApp(item, app));
 }
 
 /** Pins the app on the dock through the same backend path used by drag & drop. */
 export async function pinApp(app: StartMenuEntry): Promise<void> {
   if (isAlreadyOnDock(app)) {
+    // an open-but-unpinned item gets promoted to pinned
+    if (!isPinned(app)) {
+      await invoke(DockBarCommand.WegPinItem, {
+        path: app.path.toString(),
+        umid: app.umid,
+      });
+    }
     return;
   }
 
@@ -86,6 +101,17 @@ export async function pinApp(app: StartMenuEntry): Promise<void> {
       relaunch: null,
     },
   ];
+}
+
+/** Unpins a pinned app, removing it from the authoritative dock state. */
+export async function unpinApp(app: StartMenuEntry): Promise<void> {
+  await invoke(DockBarCommand.WegUnpinItem, {
+    path: app.path.toString(),
+    umid: app.umid,
+  });
+  // dock_unpin_item broadcasts DockItemsChanged; optimistically drop it here too
+  // so the badge clears immediately in this webview.
+  dockItems = dockItems.filter((item) => !matchesApp(item, app));
 }
 
 /** Hides the picker (popup widgets also hide on focus loss; this is for explicit close). */

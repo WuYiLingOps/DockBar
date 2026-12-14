@@ -23,6 +23,7 @@ use std::{
 
 use crate::{
     error::{Result, ResultLogExt},
+    modules::start::application::{StartMenuEvent, StartMenuManager},
     resources::{RESOURCES, ResourceManager},
     utils::constants::DOCKBAR_COMMON,
 };
@@ -94,6 +95,38 @@ pub fn initialize_user_resources_watcher() -> Result<()> {
     debouncer.watch(DOCKBAR_COMMON.app_data_dir(), RecursiveMode::Recursive)?;
     USER_RESOURCES_WATCHER.set(debouncer).ok();
     Ok(())
+}
+
+/// Static wiring for the dock's uninstalled-app cleanup: start-menu and package
+/// catalog refreshes both funnel into `StartMenuEvent::ItemsRefreshed`, so the
+/// manager is re-checked (debounced) whenever installed apps may have changed.
+///
+/// Also primes one check right after startup: items uninstalled while DockBar
+/// wasn't running would otherwise survive until the next install/uninstall
+/// event, and disk/registry checks can only run once the shell services the
+/// start-menu manager relies on are up (a moment, not immediate).
+pub fn initialize_dock_items_pruning() {
+    use dockbar_utils::{Debounce, debounce};
+    use std::time::Duration;
+
+    static PRUNING_INIT: OnceLock<()> = OnceLock::new();
+    PRUNING_INIT.get_or_init(|| {
+        // the debouncer is leaked on purpose: it must outlive this closure for
+        // the process lifetime, and `Debounce` has no static constructor
+        let pruner: &'static Debounce<()> = Box::leak(Box::new(debounce(
+            |_| DOCK_ITEMS_MANAGER.prune_uninstalled(),
+            // uninstallers delete several shortcuts and (for MSIX) the package
+            // catalog fires separately; wait for both sources to settle
+            Duration::from_secs(3),
+        )));
+        StartMenuManager::subscribe(move |event| {
+            if matches!(event, StartMenuEvent::ItemsRefreshed) {
+                pruner.call(());
+            }
+        });
+        // first sweep for state carried over from previous sessions
+        pruner.call(());
+    });
 }
 
 fn join_and_filter_debounced_changes(events: Vec<DebouncedEvent>) -> HashSet<PathBuf> {
